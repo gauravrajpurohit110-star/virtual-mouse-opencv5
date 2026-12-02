@@ -10,6 +10,20 @@ constexpr int kPalmInputSize = 192;
 constexpr int kHandInputSize = 224;
 constexpr float kPi = 3.14159265358979323846f;
 
+cv::Mat make_rotation_matrix_2d(cv::Point2f center, double angle_deg) {
+    const double rad = angle_deg * (static_cast<double>(kPi) / 180.0);
+    const double alpha = std::cos(rad);
+    const double beta = std::sin(rad);
+    cv::Mat m(2, 3, CV_64F);
+    m.at<double>(0, 0) = alpha;
+    m.at<double>(0, 1) = beta;
+    m.at<double>(0, 2) = (1.0 - alpha) * center.x - beta * center.y;
+    m.at<double>(1, 0) = -beta;
+    m.at<double>(1, 1) = alpha;
+    m.at<double>(1, 2) = beta * center.x + (1.0 - alpha) * center.y;
+    return m;
+}
+
 cv::Mat make_nhwc_blob(const cv::Mat& rgb_f32) {
     CV_Assert(rgb_f32.type() == CV_32FC3 && rgb_f32.isContinuous());
     int sizes[4] = {1, rgb_f32.rows, rgb_f32.cols, 3};
@@ -277,7 +291,7 @@ bool HandTracker::estimate_hand(const cv::Mat& bgr_frame,
     const double angle_deg = radians * (180.0 / kPi);
 
     const cv::Point2f center_palm = ((tl - pad_bias) + (br - pad_bias)) * 0.5f;
-    cv::Mat rot_mat = cv::getRotationMatrix2D(center_palm, angle_deg, 1.0);
+    cv::Mat rot_mat = make_rotation_matrix_2d(center_palm, angle_deg);
 
     cv::Mat rotated_img;
     cv::warpAffine(rgb_crop, rotated_img, rot_mat, rgb_crop.size());
@@ -327,7 +341,7 @@ bool HandTracker::estimate_hand(const cv::Mat& bgr_frame,
     const float scale_factor = std::max(wh_rot.x, wh_rot.y) / static_cast<float>(kHandInputSize);
 
     // Inverse rotation for landmarks
-    cv::Mat coords_rot = cv::getRotationMatrix2D(cv::Point2f(0.0f, 0.0f), angle_deg, 1.0);
+    cv::Mat coords_rot = make_rotation_matrix_2d(cv::Point2f(0.0f, 0.0f), angle_deg);
     const double* crm = coords_rot.ptr<double>();
 
     // Inverse of rot_mat to map rotated crop center back to pre_crop coords
