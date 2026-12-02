@@ -1,0 +1,54 @@
+name: Build Windows Binaries (OpenCV 5.1.0)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-win64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download & extract OpenCV 5.1.0 Windows prebuilt
+        shell: pwsh
+        run: |
+          $url = "https://github.com/opencv/opencv/releases/download/5.1.0/opencv-5.1.0-windows.exe"
+          curl.exe -L -o opencv.exe $url
+          7z x opencv.exe -oC:\opencv -y | Out-Null
+          Remove-Item opencv.exe
+          Get-ChildItem C:\opencv\opencv\build\x64
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR="C:/opencv/opencv/build"
+
+      - name: Build Release binary
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Package binary, OpenCV DLLs, and ONNX models
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/models | Out-Null
+          Copy-Item build/Release/virtual_mouse.exe dist/
+          Get-ChildItem "C:\opencv\opencv\build\x64\*\bin\*.dll" | Copy-Item -Destination dist/
+
+          curl.exe -L -o dist/models/palm_detection_mediapipe_2023feb.onnx `
+            "https://huggingface.co/opencv/palm_detection_mediapipe/resolve/main/palm_detection_mediapipe_2023feb.onnx"
+          curl.exe -L -o dist/models/handpose_estimation_mediapipe_2023feb.onnx `
+            "https://huggingface.co/opencv/handpose_estimation_mediapipe/resolve/main/handpose_estimation_mediapipe_2023feb.onnx"
+
+          Get-ChildItem dist -Recurse
+
+      - name: Upload virtual-mouse-win64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: virtual-mouse-win64
+          path: dist/
+          retention-days: 30
