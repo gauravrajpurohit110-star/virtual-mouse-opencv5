@@ -21,10 +21,10 @@ public:
                 float palm_score_thresh = 0.55f,
                 float hand_conf_thresh = 0.75f);
 
-    // Runs palm detection if not locked, otherwise tracks via previous hand ROI.
-    HandResult update(const cv::Mat& bgr_frame);
+    // Runs palm detection if not locked, otherwise tracks via previous hand ROIs (up to 2 hands).
+    std::vector<HandResult> update(const cv::Mat& bgr_frame);
 
-    void reset_tracking() { has_prev_ = false; }
+    void reset_tracking() { prev_hands_.clear(); frame_counter_ = 0; }
 
 private:
     struct PalmCandidate {
@@ -34,7 +34,7 @@ private:
     };
 
     void init_anchors();
-    bool detect_palm(const cv::Mat& bgr_frame, PalmCandidate& out_palm);
+    std::vector<PalmCandidate> detect_palms(const cv::Mat& bgr_frame, int max_hands = 2);
     bool estimate_hand(const cv::Mat& bgr_frame, const PalmCandidate& palm, HandResult& out_hand);
     PalmCandidate palm_from_hand(const HandResult& hand) const;
 
@@ -50,6 +50,6 @@ private:
     float hand_conf_thresh_;
 
     std::vector<cv::Point2f> anchors_;
-    bool has_prev_ = false;
-    HandResult prev_hand_;
+    std::vector<HandResult> prev_hands_;
+    int frame_counter_ = 0;
 };

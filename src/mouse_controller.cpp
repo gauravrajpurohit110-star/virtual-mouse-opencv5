@@ -54,25 +54,60 @@ void MouseController::set_hand_lost() {
     state_.right_down = false;
 }
 
-void MouseController::update_from_hand(const HandResult& hand, int frame_width, int frame_height) {
-    if (!hand.detected || frame_width <= 0 || frame_height <= 0) {
+void MouseController::update_from_hands(const std::vector<HandResult>& hands, int frame_width, int frame_height) {
+    if (frame_width <= 0 || frame_height <= 0) {
         set_hand_lost();
         return;
     }
 
+    const HandResult* right_hand = nullptr;
+    const HandResult* left_hand = nullptr;
+
+    for (const auto& h : hands) {
+        if (!h.detected) continue;
+        // In horizontally mirrored webcam frame: handedness >= 0.5 is user's Right hand, < 0.5 is Left hand
+        if (h.handedness >= 0.5f) {
+            if (!right_hand || h.confidence > right_hand->confidence) {
+                right_hand = &h;
+            }
+        } else {
+            if (!left_hand || h.confidence > left_hand->confidence) {
+                left_hand = &h;
+            }
+        }
+    }
+
+    if (right_hand) {
+        process_right_hand(*right_hand, frame_width, frame_height);
+    } else {
+        set_hand_lost();
+    }
+
+    if (left_hand) {
+        process_left_hand(*left_hand);
+    } else {
+        left_pose_ = LeftPose::Unknown;
+    }
+
+    if (std::chrono::steady_clock::now() > toast_until_) {
+        state_.left_gesture_toast.clear();
+    }
+}
+
+void MouseController::process_right_hand(const HandResult& hand, int frame_width, int frame_height) {
     // Palm reference size: wrist (#0) to middle MCP (#9)
     const float palm_len = std::max(15.0f, dist2d(hand.landmarks[0], hand.landmarks[9]));
 
     // Use middle MCP (#9) as cursor anchor so pinching thumb+index doesn't pull the cursor
+    // Frame is already horizontally mirrored before inference
     const float raw_x = hand.landmarks[9].x / static_cast<float>(frame_width);
     const float raw_y = hand.landmarks[9].y / static_cast<float>(frame_height);
 
-    // Mirror X for natural webcam interaction + map central 60% active box to full screen
+    // Map central 60% active box to full screen
     constexpr float kMarginX = 0.20f;
     constexpr float kMarginY = 0.20f;
-    const float mirrored_x = 1.0f - raw_x;
 
-    state_.norm_x = std::clamp((mirrored_x - kMarginX) / (1.0f - 2.0f * kMarginX), 0.0f, 1.0f);
+    state_.norm_x = std::clamp((raw_x - kMarginX) / (1.0f - 2.0f * kMarginX), 0.0f, 1.0f);
     state_.norm_y = std::clamp((raw_y - kMarginY) / (1.0f - 2.0f * kMarginY), 0.0f, 1.0f);
     state_.active = true;
 
@@ -105,6 +140,50 @@ void MouseController::update_from_hand(const HandResult& hand, int frame_width, 
     } else if (state_.right_down && pinch_right > 0.38f) {
         state_.right_down = false;
     }
+}
+
+void MouseController::process_left_hand(const HandResult& hand) {
+    const float palm_len = std::max(15.0f, dist2d(hand.landmarks[0], hand.landmarks[9]));
+
+    // Check tip-to-wrist ratios for all 4 fingers (#8, #12, #16, #20) and thumb-to-pinky-MCP (#4 to #17)
+    const float idx_r = dist2d(hand.landmarks[8], hand.landmarks[0]) / palm_len;
+    const float mid_r = dist2d(hand.landmarks[12], hand.landmarks[0]) / palm_len;
+    const float rng_r = dist2d(hand.landmarks[16], hand.landmarks[0]) / palm_len;
+    const float pnk_r = dist2d(hand.landmarks[20], hand.landmarks[0]) / palm_len;
+    const float thm_r = dist2d(hand.landmarks[4], hand.landmarks[17]) / palm_len;
+
+    const bool all_open = (idx_r > 1.55f && mid_r > 1.55f && rng_r > 1.50f && pnk_r > 1.35f && thm_r > 0.85f);
+    const bool all_closed = (idx_r < 1.15f && mid_r < 1.15f && rng_r < 1.10f && pnk_r < 1.05f);
+
+    LeftPose current_pose = left_pose_;
+    if (all_open) {
+        current_pose = LeftPose::Open;
+    } else if (all_closed) {
+        current_pose = LeftPose::Closed;
+    } else {
+        return; // In between — keep previous state
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const bool cooldown_ok = (now - last_left_trigger_) > std::chrono::milliseconds(700);
+
+    if (!paused_ && cooldown_ok) {
+        if (left_pose_ == LeftPose::Open && current_pose == LeftPose::Closed) {
+            // Open -> Closed: Minimize All Windows (Win + M)
+            send_win_shortcut(false, 'M');
+            last_left_trigger_ = now;
+            state_.left_gesture_toast = "MINIMIZE ALL";
+            toast_until_ = now + std::chrono::milliseconds(1200);
+        } else if (left_pose_ == LeftPose::Closed && current_pose == LeftPose::Open) {
+            // Closed -> Open: Restore / Maximize All Windows (Win + Shift + M)
+            send_win_shortcut(true, 'M');
+            last_left_trigger_ = now;
+            state_.left_gesture_toast = "RESTORE ALL";
+            toast_until_ = now + std::chrono::milliseconds(1200);
+        }
+    }
+
+    left_pose_ = current_pose;
 }
 
 void MouseController::tick(double dt_seconds) {
@@ -161,4 +240,42 @@ void MouseController::send_button(unsigned long flags, int wheel_delta) {
     input.mi.dwFlags = flags;
     input.mi.mouseData = static_cast<DWORD>(wheel_delta);
     SendInput(1, &input, sizeof(INPUT));
+}
+
+void MouseController::send_win_shortcut(bool with_shift, unsigned short vk_key) {
+    INPUT inputs[6]{};
+    int n = 0;
+
+    inputs[n].type = INPUT_KEYBOARD;
+    inputs[n].ki.wVk = VK_LWIN;
+    ++n;
+
+    if (with_shift) {
+        inputs[n].type = INPUT_KEYBOARD;
+        inputs[n].ki.wVk = VK_LSHIFT;
+        ++n;
+    }
+
+    inputs[n].type = INPUT_KEYBOARD;
+    inputs[n].ki.wVk = vk_key;
+    ++n;
+
+    inputs[n].type = INPUT_KEYBOARD;
+    inputs[n].ki.wVk = vk_key;
+    inputs[n].ki.dwFlags = KEYEVENTF_KEYUP;
+    ++n;
+
+    if (with_shift) {
+        inputs[n].type = INPUT_KEYBOARD;
+        inputs[n].ki.wVk = VK_LSHIFT;
+        inputs[n].ki.dwFlags = KEYEVENTF_KEYUP;
+        ++n;
+    }
+
+    inputs[n].type = INPUT_KEYBOARD;
+    inputs[n].ki.wVk = VK_LWIN;
+    inputs[n].ki.dwFlags = KEYEVENTF_KEYUP;
+    ++n;
+
+    SendInput(static_cast<UINT>(n), inputs, sizeof(INPUT));
 }

@@ -24,6 +24,17 @@ cv::Mat make_rotation_matrix_2d(cv::Point2f center, double angle_deg) {
     return m;
 }
 
+float rect_iou(const cv::Rect2f& a, const cv::Rect2f& b) {
+    const float x1 = std::max(a.x, b.x);
+    const float y1 = std::max(a.y, b.y);
+    const float x2 = std::min(a.x + a.width, b.x + b.width);
+    const float y2 = std::min(a.y + a.height, b.y + b.height);
+    if (x2 <= x1 || y2 <= y1) return 0.0f;
+    const float inter = (x2 - x1) * (y2 - y1);
+    const float uni = a.area() + b.area() - inter;
+    return uni > 1e-5f ? (inter / uni) : 0.0f;
+}
+
 cv::Mat make_nhwc_blob(const cv::Mat& rgb_f32) {
     CV_Assert(rgb_f32.type() == CV_32FC3 && rgb_f32.isContinuous());
     int sizes[4] = {1, rgb_f32.rows, rgb_f32.cols, 3};
@@ -75,36 +86,60 @@ void HandTracker::init_anchors() {
     }
 }
 
-HandResult HandTracker::update(const cv::Mat& bgr_frame) {
-    HandResult result;
+std::vector<HandResult> HandTracker::update(const cv::Mat& bgr_frame) {
+    std::vector<HandResult> results;
     if (bgr_frame.empty()) {
-        return result;
+        return results;
     }
 
-    // Fast path: reuse previous hand ROI to skip palm detection
-    if (has_prev_) {
-        PalmCandidate tracked_palm = palm_from_hand(prev_hand_);
-        if (estimate_hand(bgr_frame, tracked_palm, result)) {
-            prev_hand_ = result;
-            return result;
+    ++frame_counter_;
+
+    // Fast path: track existing hands via their previous ROIs
+    for (const auto& prev : prev_hands_) {
+        PalmCandidate tracked_palm = palm_from_hand(prev);
+        HandResult res;
+        if (estimate_hand(bgr_frame, tracked_palm, res)) {
+            // Avoid duplicate tracking of the exact same hand
+            bool dup = false;
+            for (const auto& existing : results) {
+                if (rect_iou(existing.bbox, res.bbox) > 0.35f) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                results.push_back(std::move(res));
+            }
         }
-        has_prev_ = false;
     }
 
-    // Slow path: full-frame palm detection
-    PalmCandidate palm;
-    if (detect_palm(bgr_frame, palm)) {
-        if (estimate_hand(bgr_frame, palm, result)) {
-            has_prev_ = true;
-            prev_hand_ = result;
-            return result;
+    // Run palm detection when 0 hands are tracked, or every 10 frames when < 2 hands are tracked
+    if (results.empty() || (results.size() < 2 && (frame_counter_ % 10 == 0))) {
+        auto palms = detect_palms(bgr_frame, 2);
+        for (const auto& palm : palms) {
+            if (results.size() >= 2) break;
+            bool overlaps = false;
+            for (const auto& existing : results) {
+                if (rect_iou(existing.bbox, palm.bbox) > 0.25f) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (overlaps) continue;
+
+            HandResult res;
+            if (estimate_hand(bgr_frame, palm, res)) {
+                results.push_back(std::move(res));
+            }
         }
     }
 
-    return result;
+    prev_hands_ = results;
+    return results;
 }
 
-bool HandTracker::detect_palm(const cv::Mat& bgr_frame, PalmCandidate& out_palm) {
+std::vector<HandTracker::PalmCandidate> HandTracker::detect_palms(const cv::Mat& bgr_frame, int max_hands) {
+    std::vector<PalmCandidate> palms;
     const float h = static_cast<float>(bgr_frame.rows);
     const float w = static_cast<float>(bgr_frame.cols);
     const float ratio = std::min(kPalmInputSize / h, kPalmInputSize / w);
@@ -134,7 +169,7 @@ bool HandTracker::detect_palm(const cv::Mat& bgr_frame, PalmCandidate& out_palm)
     std::vector<cv::Mat> outputs;
     palm_net_.forward(outputs, palm_net_.getUnconnectedOutLayersNames());
     if (outputs.size() < 2) {
-        return false;
+        return palms;
     }
 
     // Identify regressors [1, 2016, 18] and classifiers [1, 2016, 1]
@@ -147,7 +182,7 @@ bool HandTracker::detect_palm(const cv::Mat& bgr_frame, PalmCandidate& out_palm)
     const int num_anchors = static_cast<int>(anchors_.size());
     if (cls_mat->total() < static_cast<size_t>(num_anchors) ||
         reg_mat->total() < static_cast<size_t>(num_anchors * 18)) {
-        return false;
+        return palms;
     }
 
     const float* reg_ptr = reg_mat->ptr<float>();
@@ -180,38 +215,40 @@ bool HandTracker::detect_palm(const cv::Mat& bgr_frame, PalmCandidate& out_palm)
     }
 
     if (boxes.empty()) {
-        return false;
+        return palms;
     }
 
     std::vector<int> keep;
     cv::dnn::NMSBoxes(boxes, scores, palm_score_thresh_, 0.3f, keep);
     if (keep.empty()) {
-        return false;
+        return palms;
     }
 
-    // Pick highest scoring detection
-    int best_k = keep[0];
-    for (int k : keep) {
-        if (scores[k] > scores[best_k]) {
-            best_k = k;
-        }
-    }
+    std::sort(keep.begin(), keep.end(), [&](int a, int b) {
+        return scores[a] > scores[b];
+    });
 
-    const int anchor_idx = candidate_indices[best_k];
-    const float* r = reg_ptr + anchor_idx * 18;
-    const auto& b = boxes[best_k];
+    const int count = std::min(max_hands, static_cast<int>(keep.size()));
+    for (int idx = 0; idx < count; ++idx) {
+        const int k = keep[idx];
+        const int anchor_idx = candidate_indices[k];
+        const float* r = reg_ptr + anchor_idx * 18;
+        const auto& b = boxes[k];
 
-    out_palm.bbox = cv::Rect2f(static_cast<float>(b.x), static_cast<float>(b.y),
+        PalmCandidate palm;
+        palm.bbox = cv::Rect2f(static_cast<float>(b.x), static_cast<float>(b.y),
                                static_cast<float>(b.width), static_cast<float>(b.height));
-    out_palm.score = scores[best_k];
+        palm.score = scores[k];
 
-    for (int j = 0; j < 7; ++j) {
-        const float lx = (r[4 + j * 2] / kPalmInputSize + anchors_[anchor_idx].x) * scale - pad_bias_x;
-        const float ly = (r[4 + j * 2 + 1] / kPalmInputSize + anchors_[anchor_idx].y) * scale - pad_bias_y;
-        out_palm.landmarks[j] = cv::Point2f(lx, ly);
+        for (int j = 0; j < 7; ++j) {
+            const float lx = (r[4 + j * 2] / kPalmInputSize + anchors_[anchor_idx].x) * scale - pad_bias_x;
+            const float ly = (r[4 + j * 2 + 1] / kPalmInputSize + anchors_[anchor_idx].y) * scale - pad_bias_y;
+            palm.landmarks[j] = cv::Point2f(lx, ly);
+        }
+        palms.push_back(std::move(palm));
     }
 
-    return true;
+    return palms;
 }
 
 cv::Mat HandTracker::crop_and_pad(const cv::Mat& image,

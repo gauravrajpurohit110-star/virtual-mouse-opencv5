@@ -24,35 +24,42 @@ struct SharedFrame {
 struct SharedPreview {
     std::mutex mtx;
     cv::Mat frame;
-    HandResult hand;
+    std::vector<HandResult> hands;
     MouseState mouse;
     double infer_fps = 0.0;
     uint64_t seq = 0;
 };
 
-void draw_overlay(cv::Mat& img, const HandResult& hand, const MouseState& mouse, double fps, bool paused) {
-    // Draw active control zone (central 60% mirrored)
+void draw_overlay(cv::Mat& img, const std::vector<HandResult>& hands, const MouseState& mouse, double fps, bool paused) {
+    // Draw active control zone (central 60%)
     const int x1 = static_cast<int>(img.cols * 0.20f);
     const int y1 = static_cast<int>(img.rows * 0.20f);
     const int x2 = static_cast<int>(img.cols * 0.80f);
     const int y2 = static_cast<int>(img.rows * 0.80f);
     cv::rectangle(img, cv::Point(x1, y1), cv::Point(x2, y2), cv::Scalar(80, 80, 80), 1);
 
-    if (hand.detected) {
-        static constexpr int kConnections[20][2] = {
-            {0, 1}, {1, 2}, {2, 3}, {3, 4},
-            {0, 5}, {5, 6}, {6, 7}, {7, 8},
-            {5, 9}, {9, 10}, {10, 11}, {11, 12},
-            {9, 13}, {13, 14}, {14, 15}, {15, 16},
-            {13, 17}, {17, 18}, {18, 19}, {19, 20}
-        };
+    static constexpr int kConnections[20][2] = {
+        {0, 1}, {1, 2}, {2, 3}, {3, 4},
+        {0, 5}, {5, 6}, {6, 7}, {7, 8},
+        {5, 9}, {9, 10}, {10, 11}, {11, 12},
+        {9, 13}, {13, 14}, {14, 15}, {15, 16},
+        {13, 17}, {17, 18}, {18, 19}, {19, 20}
+    };
+
+    bool has_right = false;
+    for (const auto& hand : hands) {
+        if (!hand.detected) continue;
+        const bool is_right = (hand.handedness >= 0.5f);
+        if (is_right) has_right = true;
+
+        const cv::Scalar line_color = is_right ? cv::Scalar(0, 220, 120) : cv::Scalar(255, 180, 0);
         for (const auto& edge : kConnections) {
             const auto& a = hand.landmarks[edge[0]];
             const auto& b = hand.landmarks[edge[1]];
             cv::line(img,
                      cv::Point(static_cast<int>(a.x), static_cast<int>(a.y)),
                      cv::Point(static_cast<int>(b.x), static_cast<int>(b.y)),
-                     cv::Scalar(0, 220, 120), 2);
+                     line_color, 2);
         }
         for (int i = 0; i < 21; ++i) {
             const auto& p = hand.landmarks[i];
@@ -61,19 +68,21 @@ void draw_overlay(cv::Mat& img, const HandResult& hand, const MouseState& mouse,
                 : cv::Scalar(255, 255, 255);
             cv::circle(img, cv::Point(static_cast<int>(p.x), static_cast<int>(p.y)), 4, color, -1);
         }
+        const auto& wrist = hand.landmarks[0];
+        cv::putText(img, is_right ? "R (Mouse)" : "L (Win)",
+                    cv::Point(static_cast<int>(wrist.x) - 25, static_cast<int>(wrist.y) + 22),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.5, line_color, 2);
     }
 
-    // Mirror preview so movement matches user's perspective
-    cv::flip(img, img, 1);
-
-    std::string status = paused ? "PAUSED [P]" : (hand.detected ? "TRACKING" : "SEARCHING");
+    std::string status = paused ? "PAUSED [P]" : (has_right ? "R-HAND TRACKING" : "SEARCHING R-HAND");
     if (!paused && mouse.left_down) status += " | L-CLICK";
     if (!paused && mouse.right_down) status += " | R-CLICK";
     if (!paused && mouse.scrolling) status += " | SCROLL";
+    if (!paused && !mouse.left_gesture_toast.empty()) status += " | " + mouse.left_gesture_toast;
 
-    char buf[128];
+    char buf[160];
     std::snprintf(buf, sizeof(buf), "FPS: %.1f | %s", fps, status.c_str());
-    cv::putText(img, buf, cv::Point(12, 28), cv::FONT_HERSHEY_SIMPLEX, 0.65,
+    cv::putText(img, buf, cv::Point(12, 28), cv::FONT_HERSHEY_SIMPLEX, 0.60,
                 paused ? cv::Scalar(0, 180, 255) : cv::Scalar(0, 255, 140), 2);
 }
 } // namespace
@@ -176,12 +185,15 @@ int main(int argc, char** argv) {
                 last_seq = shared_frame.seq;
             }
 
-            const HandResult hand = tracker.update(work);
+            // Mirror horizontally before inference so handedness matches user's real Right/Left hand
+            cv::flip(work, work, 1);
+
+            const auto hands = tracker.update(work);
 
             MouseState ms;
             {
                 std::lock_guard<std::mutex> lock(mouse_mtx);
-                mouse.update_from_hand(hand, work.cols, work.rows);
+                mouse.update_from_hands(hands, work.cols, work.rows);
                 ms = mouse.state();
             }
 
@@ -195,7 +207,7 @@ int main(int argc, char** argv) {
             if (show_preview) {
                 std::lock_guard<std::mutex> lock(shared_preview.mtx);
                 shared_preview.frame = std::move(work);
-                shared_preview.hand = hand;
+                shared_preview.hands = hands;
                 shared_preview.mouse = ms;
                 shared_preview.infer_fps = smooth_fps;
                 shared_preview.seq++;
@@ -224,7 +236,7 @@ int main(int argc, char** argv) {
         cv::namedWindow("Virtual Mouse (OpenCV 5)", cv::WINDOW_AUTOSIZE);
         uint64_t last_preview_seq = 0;
         cv::Mat disp;
-        HandResult hand;
+        std::vector<HandResult> hands;
         MouseState ms;
         double fps = 0.0;
 
@@ -234,7 +246,7 @@ int main(int argc, char** argv) {
                 std::lock_guard<std::mutex> lock(shared_preview.mtx);
                 if (shared_preview.seq != last_preview_seq && !shared_preview.frame.empty()) {
                     disp = shared_preview.frame.clone();
-                    hand = shared_preview.hand;
+                    hands = shared_preview.hands;
                     ms = shared_preview.mouse;
                     fps = shared_preview.infer_fps;
                     last_preview_seq = shared_preview.seq;
@@ -248,7 +260,7 @@ int main(int argc, char** argv) {
                     std::lock_guard<std::mutex> lock(mouse_mtx);
                     paused = mouse.is_paused();
                 }
-                draw_overlay(disp, hand, ms, fps, paused);
+                draw_overlay(disp, hands, ms, fps, paused);
                 cv::imshow("Virtual Mouse (OpenCV 5)", disp);
             }
 
