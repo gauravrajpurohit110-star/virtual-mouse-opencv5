@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    _putenv_s("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0");
     cv::setNumThreads(threads);
 
     std::cout << "Starting Virtual Mouse (OpenCV " << CV_VERSION << ", threads=" << threads << ")\n";
@@ -108,9 +109,20 @@ int main(int argc, char** argv) {
     HandTracker tracker(palm_model, hand_model);
     MouseController mouse;
 
-    cv::VideoCapture cap(cam_index, cv::CAP_DSHOW);
-    if (!cap.isOpened()) {
-        cap.open(cam_index);
+    cv::VideoCapture cap;
+    const int backends[] = {cv::CAP_MSMF, cv::CAP_DSHOW, cv::CAP_ANY};
+    const char* backend_names[] = {"MSMF", "DSHOW", "ANY"};
+    for (int idx : {cam_index, 0, 1}) {
+        if (idx < 0) continue;
+        for (int b = 0; b < 3; ++b) {
+            cv::VideoCapture probe(idx, backends[b]);
+            if (probe.isOpened()) {
+                cap = std::move(probe);
+                std::cout << "Opened camera " << idx << " via " << backend_names[b] << "\n";
+                break;
+            }
+        }
+        if (cap.isOpened()) break;
     }
     if (!cap.isOpened()) {
         std::cerr << "Error: Could not open camera " << cam_index << "\n";

@@ -43,11 +43,9 @@ HandTracker::HandTracker(const std::string& palm_model_path,
       hand_conf_thresh_(hand_conf_thresh) {
     palm_net_ = cv::dnn::readNetFromONNX(palm_model_path);
     palm_net_.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-    palm_net_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
 
     hand_net_ = cv::dnn::readNetFromONNX(hand_model_path);
     hand_net_.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-    hand_net_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
 
     init_anchors();
 }

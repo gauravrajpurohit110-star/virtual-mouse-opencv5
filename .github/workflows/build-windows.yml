@@ -37,7 +37,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/models | Out-Null
           Copy-Item build/Release/virtual_mouse.exe dist/
-          Get-ChildItem "C:\opencv\opencv\build\x64\*\bin\*.dll" | Copy-Item -Destination dist/
+          Get-ChildItem "C:\opencv\opencv\build\x64\*\bin\*.dll" |
+            Where-Object { $_.Name -notmatch 'd\.dll$' } |
+            Copy-Item -Destination dist/
 
           curl.exe -L -o dist/models/palm_detection_mediapipe_2023feb.onnx `
             "https://huggingface.co/opencv/palm_detection_mediapipe/resolve/main/palm_detection_mediapipe_2023feb.onnx"
