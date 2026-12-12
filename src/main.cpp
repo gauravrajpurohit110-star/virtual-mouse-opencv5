@@ -192,10 +192,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    cap.set(cv::CAP_PROP_BUFFERSIZE, 1);
-    cap.set(cv::CAP_PROP_FRAME_WIDTH, 640);
-    cap.set(cv::CAP_PROP_FRAME_HEIGHT, 480);
-    cap.set(cv::CAP_PROP_FPS, 60);
+    // Only downscale if camera defaults above 640x480; avoid forcing unsupported FPS on MSMF
+    if (cap.get(cv::CAP_PROP_FRAME_WIDTH) > 640.0) {
+        cap.set(cv::CAP_PROP_FRAME_WIDTH, 640);
+        cap.set(cv::CAP_PROP_FRAME_HEIGHT, 480);
+    }
 
     std::atomic<bool> running{true};
     SharedFrame shared_frame;
