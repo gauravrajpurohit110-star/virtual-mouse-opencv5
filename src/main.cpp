@@ -79,7 +79,7 @@ void draw_overlay(cv::Mat& img, const std::vector<HandResult>& hands, const Mous
     bool has_right = false;
     for (const auto& hand : hands) {
         if (!hand.detected) continue;
-        const bool is_right = (hand.handedness >= 0.5f);
+        const bool is_right = (hand.handedness < 0.5f);
         if (is_right) has_right = true;
 
         const cv::Scalar line_color = is_right ? cv::Scalar(0, 220, 120) : cv::Scalar(255, 180, 0);

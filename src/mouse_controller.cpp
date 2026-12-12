@@ -65,8 +65,9 @@ void MouseController::update_from_hands(const std::vector<HandResult>& hands, in
 
     for (const auto& h : hands) {
         if (!h.detected) continue;
-        // In horizontally mirrored webcam frame: handedness >= 0.5 is user's Right hand, < 0.5 is Left hand
-        if (h.handedness >= 0.5f) {
+        // MediaPipe handedness assumes unflipped selfie cam; since we flip before inference,
+        // handedness < 0.5 is the user's physical Right hand, >= 0.5 is Left hand.
+        if (h.handedness < 0.5f) {
             if (!right_hand || h.confidence > right_hand->confidence) {
                 right_hand = &h;
             }
