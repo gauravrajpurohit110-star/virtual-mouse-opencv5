@@ -1,9 +1,15 @@
 #include "hand_tracker.hpp"
 #include "mouse_controller.hpp"
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <string>
@@ -14,6 +20,30 @@
 #include <opencv2/videoio.hpp>
 
 namespace {
+std::string resolve_resource_path(const std::string& rel_path) {
+    namespace fs = std::filesystem;
+    if (fs::exists(rel_path)) {
+        return rel_path;
+    }
+    char exe_buf[MAX_PATH]{};
+    DWORD len = GetModuleFileNameA(nullptr, exe_buf, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        fs::path candidate = fs::path(exe_buf).parent_path() / rel_path;
+        if (fs::exists(candidate)) {
+            return candidate.string();
+        }
+    }
+    return rel_path;
+}
+
+bool is_rgb_color_frame(const cv::Mat& frame) {
+    if (frame.empty() || frame.channels() < 3) {
+        return false;
+    }
+    cv::Scalar m = cv::mean(frame);
+    return (std::abs(m[0] - m[1]) > 0.5) || (std::abs(m[1] - m[2]) > 0.5);
+}
+
 struct SharedFrame {
     std::mutex mtx;
     std::condition_variable cv;
@@ -109,6 +139,9 @@ int main(int argc, char** argv) {
         }
     }
 
+    palm_model = resolve_resource_path(palm_model);
+    hand_model = resolve_resource_path(hand_model);
+
     _putenv_s("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0");
     cv::setNumThreads(threads);
 
@@ -121,20 +154,41 @@ int main(int argc, char** argv) {
     cv::VideoCapture cap;
     const int backends[] = {cv::CAP_MSMF, cv::CAP_DSHOW, cv::CAP_ANY};
     const char* backend_names[] = {"MSMF", "DSHOW", "ANY"};
-    for (int idx : {cam_index, 0, 1}) {
+
+    int fallback_idx = -1;
+    int fallback_backend = -1;
+
+    for (int idx : {cam_index, 0, 1, 2}) {
         if (idx < 0) continue;
         for (int b = 0; b < 3; ++b) {
             cv::VideoCapture probe(idx, backends[b]);
-            if (probe.isOpened()) {
+            if (!probe.isOpened()) continue;
+
+            cv::Mat test_frame;
+            probe.read(test_frame);
+            if (fallback_idx < 0) {
+                fallback_idx = idx;
+                fallback_backend = b;
+            }
+            // Prefer RGB webcam over grayscale/IR cameras (e.g. Lenovo Yoga Windows Hello IR cam)
+            if (is_rgb_color_frame(test_frame)) {
                 cap = std::move(probe);
-                std::cout << "Opened camera " << idx << " via " << backend_names[b] << "\n";
+                std::cout << "Opened RGB camera " << idx << " via " << backend_names[b] << "\n";
                 break;
             }
         }
         if (cap.isOpened()) break;
     }
+
+    if (!cap.isOpened() && fallback_idx >= 0) {
+        cap.open(fallback_idx, backends[fallback_backend]);
+        if (cap.isOpened()) {
+            std::cout << "Opened camera " << fallback_idx << " via " << backend_names[fallback_backend] << "\n";
+        }
+    }
+
     if (!cap.isOpened()) {
-        std::cerr << "Error: Could not open camera " << cam_index << "\n";
+        std::cerr << "Error: Could not open any camera\n";
         return 1;
     }
 

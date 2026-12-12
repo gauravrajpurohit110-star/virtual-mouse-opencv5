@@ -41,6 +41,14 @@ jobs:
             Where-Object { $_.Name -notmatch 'd\.dll$' } |
             Copy-Item -Destination dist/
 
+          # Bundle MSVC runtime DLLs so target laptops (e.g. Lenovo Yoga) need zero prerequisites
+          foreach ($rt in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            $sysDll = Join-Path $env:SystemRoot "System32\$rt"
+            if (Test-Path $sysDll) {
+              Copy-Item $sysDll -Destination dist/
+            }
+          }
+
           curl.exe -L -o dist/models/palm_detection_mediapipe_2023feb.onnx `
             "https://huggingface.co/opencv/palm_detection_mediapipe/resolve/main/palm_detection_mediapipe_2023feb.onnx"
           curl.exe -L -o dist/models/handpose_estimation_mediapipe_2023feb.onnx `
@@ -48,7 +56,24 @@ jobs:
 
           Get-ChildItem dist -Recurse
 
-      - name: Upload virtual-mouse-win64 artifact
+      - name: Build Windows Installer (VirtualMouseSetup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc installer\virtual_mouse.iss
+          Get-ChildItem installer_out
+
+      - name: Upload virtual-mouse-installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: virtual-mouse-installer
+          path: installer_out/VirtualMouseSetup.exe
+          retention-days: 30
+
+      - name: Upload virtual-mouse-win64 portable artifact
         uses: actions/upload-artifact@v4
         with:
           name: virtual-mouse-win64
