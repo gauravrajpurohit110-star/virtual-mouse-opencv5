@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-win64:
     runs-on: windows-latest
@@ -79,3 +82,18 @@ jobs:
           name: virtual-mouse-win64
           path: dist/
           retention-days: 30
+
+      - name: Publish 1-Click Installer to GitHub Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v1.1.0"
+          $exists = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag installer_out/VirtualMouseSetup.exe --clobber
+          } else {
+            gh release create $tag installer_out/VirtualMouseSetup.exe `
+              --title "Virtual Mouse v1.1.0 (OpenCV 5.1.0)" `
+              --notes "1-click Windows x64 installer (no Python or VC++ Redistributable required). Includes OpenCV 5.1.0, ONNX hand models, Right-hand mouse control, and Left-hand window minimize/restore gestures."
+          }
