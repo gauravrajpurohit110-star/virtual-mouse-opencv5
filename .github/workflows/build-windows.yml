@@ -152,6 +152,30 @@ jobs:
 
           tar -czf virtual-mouse-linux-x64.tar.gz virtual-mouse-linux-x64
 
+      - name: Smoke Test Linux Package (clean extraction + ldd + ONNX load)
+        run: |
+          mkdir -p /tmp/linux-smoke-test
+          tar -xzf virtual-mouse-linux-x64.tar.gz -C /tmp/linux-smoke-test
+          cd /tmp/linux-smoke-test/virtual-mouse-linux-x64
+          bash -n install.sh
+          export LD_LIBRARY_PATH="$PWD/lib"
+          echo "=== ldd check ==="
+          ldd ./virtual_mouse
+          if ldd ./virtual_mouse | grep -q "not found"; then
+            echo "ERROR: Missing shared libraries!"
+            exit 1
+          fi
+          echo "=== Runtime ONNX & startup check ==="
+          set +e
+          ./virtual_mouse --no-preview --cam 99
+          rc=$?
+          set -e
+          echo "Exit code (expected 1 when no webcam attached on CI runner): $rc"
+          if [ "$rc" -gt 1 ]; then
+            echo "ERROR: Crash / segfault / exception (exit code $rc)"
+            exit 1
+          fi
+
       - name: Upload Linux release tarball to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
