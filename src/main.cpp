@@ -1,10 +1,15 @@
 #include "hand_tracker.hpp"
 #include "mouse_controller.hpp"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <limits.h>
+#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -25,6 +30,7 @@ std::string resolve_resource_path(const std::string& rel_path) {
     if (fs::exists(rel_path)) {
         return rel_path;
     }
+#ifdef _WIN32
     char exe_buf[MAX_PATH]{};
     DWORD len = GetModuleFileNameA(nullptr, exe_buf, MAX_PATH);
     if (len > 0 && len < MAX_PATH) {
@@ -33,6 +39,17 @@ std::string resolve_resource_path(const std::string& rel_path) {
             return candidate.string();
         }
     }
+#else
+    char exe_buf[PATH_MAX]{};
+    ssize_t len = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (len > 0) {
+        exe_buf[len] = '\0';
+        fs::path candidate = fs::path(exe_buf).parent_path() / rel_path;
+        if (fs::exists(candidate)) {
+            return candidate.string();
+        }
+    }
+#endif
     return rel_path;
 }
 
@@ -142,7 +159,9 @@ int main(int argc, char** argv) {
     palm_model = resolve_resource_path(palm_model);
     hand_model = resolve_resource_path(hand_model);
 
+#ifdef _WIN32
     _putenv_s("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0");
+#endif
     cv::setNumThreads(threads);
 
     std::cout << "Starting Virtual Mouse (OpenCV " << CV_VERSION << ", threads=" << threads << ")\n";
@@ -152,15 +171,22 @@ int main(int argc, char** argv) {
     MouseController mouse;
 
     cv::VideoCapture cap;
+#ifdef _WIN32
     const int backends[] = {cv::CAP_MSMF, cv::CAP_DSHOW, cv::CAP_ANY};
     const char* backend_names[] = {"MSMF", "DSHOW", "ANY"};
+    constexpr int num_backends = 3;
+#else
+    const int backends[] = {cv::CAP_V4L2, cv::CAP_ANY};
+    const char* backend_names[] = {"V4L2", "ANY"};
+    constexpr int num_backends = 2;
+#endif
 
     int fallback_idx = -1;
     int fallback_backend = -1;
 
     for (int idx : {cam_index, 0, 1, 2}) {
         if (idx < 0) continue;
-        for (int b = 0; b < 3; ++b) {
+        for (int b = 0; b < num_backends; ++b) {
             cv::VideoCapture probe(idx, backends[b]);
             if (!probe.isOpened()) continue;
 
